@@ -36,8 +36,10 @@
  * address, so LVGL renders in direct mode into one full-screen buffer and every
  * frame goes out whole, top to bottom.
  */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
@@ -52,11 +54,13 @@
 #include "esp_check.h"
 #include "esp_codec_dev_defaults.h"
 #include "esp_heap_caps.h"
+#include "esp_http_client.h"
 #include "esp_lcd_axs15231b.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_log.h"
 #include "esp_sleep.h"
+#include "esp_sntp.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -577,16 +581,174 @@ static esp_err_t lcd_start(void)
     return ESP_OK;
 }
 
+static lv_obj_t *s_lbl_time;
+static lv_obj_t *s_lbl_date;
+static lv_obj_t *s_lbl_weather;
+static char s_weather_text[48] = "Auckland --C";
+static volatile bool s_weather_dirty;
+
+static const char *wmo_to_str(int code)
+{
+    if (code == 0) return "Sunny";
+    if (code <= 3) return "Cloudy";
+    if (code == 45 || code == 48) return "Fog";
+    if (code >= 51 && code <= 67) return "Rain";
+    if (code >= 71 && code <= 77) return "Snow";
+    if (code >= 80 && code <= 82) return "Showers";
+    if (code >= 95) return "Storm";
+    return "Clear";
+}
+
+static void weather_fetch_once(void)
+{
+    static const char *url =
+        "http://api.open-meteo.com/v1/forecast?latitude=-36.85&longitude=174.76"
+        "&current=temperature_2m,weather_code&timezone=Pacific%2FAuckland";
+    esp_http_client_config_t cfg = {
+        .url = url,
+        .timeout_ms = 6000,
+    };
+    esp_http_client_handle_t client = esp_http_client_init(&cfg);
+    if (!client) return;
+
+    if (esp_http_client_open(client, 0) == ESP_OK) {
+        esp_http_client_fetch_headers(client);
+        char buf[768];
+        int n = esp_http_client_read(client, buf, sizeof(buf) - 1);
+        if (n > 0) {
+            buf[n] = '\0';
+            /* Find "current":{...} block so we don't match "current_units" */
+            const char *cur = strstr(buf, "\"current\":");
+            if (cur) {
+                const char *tp = strstr(cur, "\"temperature_2m\":");
+                const char *wc = strstr(cur, "\"weather_code\":");
+                if (tp && wc) {
+                    float temp = strtof(tp + 17, NULL);
+                    int code = atoi(wc + 15);
+                    snprintf(s_weather_text, sizeof(s_weather_text),
+                             "Auckland %.1fC\n%s", temp, wmo_to_str(code));
+                    s_weather_dirty = true;
+                    ESP_LOGI(TAG, "Weather updated: %.1fC (%d)", temp, code);
+                }
+            }
+        }
+    }
+    esp_http_client_close(client);
+    esp_http_client_cleanup(client);
+}
+
+static void weather_sntp_task(void *arg)
+{
+    (void)arg;
+    setenv("TZ", "NZST-12NZDT,M9.5.0,M4.1.0/3", 1);
+    tzset();
+    /* Wait for Wi-Fi to come up */
+    vTaskDelay(pdMS_TO_TICKS(10000));
+    if (!esp_sntp_enabled()) {
+        esp_sntp_setoperatingmode(ESP_SNTP_OPMODE_POLL);
+        esp_sntp_setservername(0, "pool.ntp.org");
+        esp_sntp_init();
+    }
+    for (;;) {
+        weather_fetch_once();
+        /* Retry sooner if still no data, otherwise every 15 minutes */
+        vTaskDelay(pdMS_TO_TICKS(s_weather_text[9] == '-' ? 30000 : 900000));
+    }
+}
+
+static void overlay_init(void)
+{
+    lv_obj_t *top = lv_display_get_layer_top(s_disp);
+
+    /* Left-side translucent card for NZ clock, date, and weather */
+    lv_obj_t *card = lv_obj_create(top);
+    lv_obj_remove_flag(card, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(card, 10, 12);
+    lv_obj_set_size(card, 174, 148);
+    lv_obj_set_style_bg_color(card, lv_color_hex(0x0B1520), 0);
+    lv_obj_set_style_bg_opa(card, LV_OPA_50, 0);
+    lv_obj_set_style_border_width(card, 0, 0);
+    lv_obj_set_style_radius(card, 14, 0);
+    lv_obj_set_style_pad_all(card, 10, 0);
+
+    s_lbl_time = lv_label_create(card);
+    lv_obj_set_style_text_font(s_lbl_time, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_color(s_lbl_time, lv_color_hex(0xFFFFFF), 0);
+    lv_label_set_text(s_lbl_time, "--:--");
+    lv_obj_align(s_lbl_time, LV_ALIGN_TOP_LEFT, 0, 0);
+
+    s_lbl_date = lv_label_create(card);
+    lv_obj_set_style_text_font(s_lbl_date, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(s_lbl_date, lv_color_hex(0xD8E8F8), 0);
+    lv_label_set_text(s_lbl_date, "NZ Time");
+    lv_obj_align(s_lbl_date, LV_ALIGN_TOP_LEFT, 0, 38);
+
+    s_lbl_weather = lv_label_create(card);
+    lv_obj_set_style_text_font(s_lbl_weather, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(s_lbl_weather, lv_color_hex(0xFFE082), 0);
+    lv_label_set_text(s_lbl_weather, s_weather_text);
+    lv_obj_align(s_lbl_weather, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+
+    /* Cute red baseball cap sitting above Muse's center avatar */
+    lv_obj_t *cap_crown = lv_obj_create(top);
+    lv_obj_remove_flag(cap_crown, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(cap_crown, 56, 22);
+    lv_obj_align(cap_crown, LV_ALIGN_TOP_MID, 0, 2);
+    lv_obj_set_style_bg_color(cap_crown, lv_color_hex(0xE53935), 0);
+    lv_obj_set_style_bg_opa(cap_crown, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(cap_crown, 0, 0);
+    lv_obj_set_style_radius(cap_crown, 12, 0);
+
+    lv_obj_t *cap_brim = lv_obj_create(top);
+    lv_obj_remove_flag(cap_brim, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(cap_brim, 72, 8);
+    lv_obj_align(cap_brim, LV_ALIGN_TOP_MID, 8, 18);
+    lv_obj_set_style_bg_color(cap_brim, lv_color_hex(0xB71C1C), 0);
+    lv_obj_set_style_bg_opa(cap_brim, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(cap_brim, 0, 0);
+    lv_obj_set_style_radius(cap_brim, 4, 0);
+}
+
+static void overlay_tick(void)
+{
+    static int64_t last_clock_us;
+    int64_t now_us = esp_timer_get_time();
+    if (now_us - last_clock_us >= 1000000) {
+        last_clock_us = now_us;
+        time_t now;
+        struct tm tm_now;
+        time(&now);
+        localtime_r(&now, &tm_now);
+        if (tm_now.tm_year >= 120) { /* >= 2020 */
+            static const char *wdays[] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+            char tbuf[16], dbuf[24];
+            snprintf(tbuf, sizeof(tbuf), "%02d:%02d", tm_now.tm_hour, tm_now.tm_min);
+            snprintf(dbuf, sizeof(dbuf), "%02d/%02d %s", tm_now.tm_mon + 1, tm_now.tm_mday, wdays[tm_now.tm_wday % 7]);
+            lv_label_set_text(s_lbl_time, tbuf);
+            lv_label_set_text(s_lbl_date, dbuf);
+        }
+    }
+    if (s_weather_dirty) {
+        s_weather_dirty = false;
+        lv_label_set_text(s_lbl_weather, s_weather_text);
+    }
+}
+
 static void lvgl_task(void *arg)
 {
     (void)arg;
     s_start_err = lcd_start();
+    if (s_start_err == ESP_OK) {
+        overlay_init();
+        xTaskCreatePinnedToCoreWithCaps(weather_sntp_task, "weather", 4096, NULL, 2, NULL, 0, MUSE_BIG_CAPS);
+    }
     xSemaphoreGive(s_started);
     if (s_start_err != ESP_OK) {
         vTaskDelete(NULL);
     }
     for (;;) {
         xSemaphoreTakeRecursive(s_lv_lock, portMAX_DELAY);
+        overlay_tick();
         if (imu_poll_flip()) {
             lv_obj_t *scr = lv_display_get_screen_active(s_disp);
             if (scr) {
