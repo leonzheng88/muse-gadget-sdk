@@ -1,0 +1,34 @@
+name: Build Waveshare 3.49 V2 Landscape Auto-Rotate
+
+on:
+  push:
+    branches:
+      - lcd349-landscape-autorotate
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: espressif/idf:v6.0.3
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build lcd349 firmware
+        working-directory: esp32
+        run: |
+          export IDF_EXPORT=/opt/esp/idf/export.sh
+          ./tools/muse/board.sh build lcd349
+
+      - name: Merge single flash binary
+        working-directory: esp32
+        run: |
+          source /opt/esp/idf/export.sh
+          idf.py -B build-muse-waveshare-s3-lcd349 merge-bin -o build-muse-waveshare-s3-lcd349/muse-waveshare-s3-lcd349-v2-landscape-autorotate.bin
+          ls -lh build-muse-waveshare-s3-lcd349/muse-waveshare-s3-lcd349-v2-landscape-autorotate.bin
+
+      - name: Upload merged firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: muse-waveshare-s3-lcd349-v2-landscape-autorotate
+          path: esp32/build-muse-waveshare-s3-lcd349/muse-waveshare-s3-lcd349-v2-landscape-autorotate.bin

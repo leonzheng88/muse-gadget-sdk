@@ -36,6 +36,7 @@
  * address, so LVGL renders in direct mode into one full-screen buffer and every
  * frame goes out whole, top to bottom.
  */
+#include <stdlib.h>
 #include <string.h>
 
 #include "driver/gpio.h"
@@ -70,6 +71,8 @@ static const char *TAG = "board";
 
 #define LCD_W 172
 #define LCD_H 640
+#define DISP_W 640                 /* landscape width */
+#define DISP_H 172                 /* landscape height */
 #define LCD_HOST SPI2_HOST
 #define LCD_CS GPIO_NUM_9
 #define LCD_SCLK GPIO_NUM_10
@@ -81,9 +84,10 @@ static const char *TAG = "board";
 #define CHUNK_ROWS 16              /* rows per QSPI transfer, out of internal RAM */
 #define CHUNK_BYTES (LCD_W * CHUNK_ROWS * 2)
 
-#define I2C_SDA GPIO_NUM_47        /* TCA9554, ES8311, ES7210 */
+#define I2C_SDA GPIO_NUM_47        /* TCA9554, ES8311, ES7210, QMI8658 */
 #define I2C_SCL GPIO_NUM_48
 #define EXIO_ADDR 0x20
+#define IMU_ADDR 0x6B              /* QMI8658 6-axis IMU */
 #define TP_SDA GPIO_NUM_17         /* the touch controller has a bus of its own */
 #define TP_SCL GPIO_NUM_18
 #define TP_ADDR 0x3B
@@ -113,6 +117,8 @@ static const axs15231b_lcd_init_cmd_t s_lcd_init[] = {
 
 static i2c_master_bus_handle_t s_i2c;
 static i2c_master_dev_handle_t s_exio;
+static i2c_master_dev_handle_t s_imu;
+static volatile bool s_flipped;        /* 180° landscape flip controlled by QMI8658 */
 static SemaphoreHandle_t s_exio_lock;
 static uint8_t s_exio_out;
 static esp_lcd_panel_handle_t s_panel;
@@ -170,6 +176,76 @@ static const audio_codec_gpio_if_t s_exio_gpio = {
     .get = exio_gpio_get,
 };
 
+static void imu_init(void)
+{
+    uint8_t addr = IMU_ADDR;
+    if (i2c_master_probe(s_i2c, addr, 50) != ESP_OK) {
+        addr = 0x6A;
+        if (i2c_master_probe(s_i2c, addr, 50) != ESP_OK) {
+            ESP_LOGW(TAG, "QMI8658 not found; auto-rotation disabled");
+            return;
+        }
+    }
+    const i2c_device_config_t imu_cfg = {
+        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+        .device_address = addr,
+        .scl_speed_hz = 400000,
+    };
+    if (i2c_master_bus_add_device(s_i2c, &imu_cfg, &s_imu) != ESP_OK) {
+        s_imu = NULL;
+        return;
+    }
+    const uint8_t ctrl1[2] = { 0x02, 0x40 }; /* auto-increment */
+    const uint8_t ctrl2[2] = { 0x03, 0x05 }; /* accel +/-2g, 250Hz */
+    const uint8_t ctrl7[2] = { 0x08, 0x01 }; /* enable accel */
+    i2c_master_transmit(s_imu, ctrl1, sizeof(ctrl1), 50);
+    i2c_master_transmit(s_imu, ctrl2, sizeof(ctrl2), 50);
+    i2c_master_transmit(s_imu, ctrl7, sizeof(ctrl7), 50);
+    ESP_LOGI(TAG, "QMI8658 initialized at 0x%02x for 180-deg auto-rotation", addr);
+}
+
+/* Poll QMI8658 accelerometer and update s_flipped with debounce. */
+static bool imu_poll_flip(void)
+{
+    if (!s_imu) {
+        return false;
+    }
+    static int64_t last_us;
+    static int8_t votes;
+    int64_t now = esp_timer_get_time();
+    if (now - last_us < 200000) {
+        return false;
+    }
+    last_us = now;
+
+    const uint8_t reg = 0x35; /* AX_L */
+    uint8_t raw[6];
+    if (i2c_master_transmit_receive(s_imu, &reg, 1, raw, sizeof(raw), 20) != ESP_OK) {
+        return false;
+    }
+    int16_t ax = (int16_t)((raw[1] << 8) | raw[0]);
+    int16_t ay = (int16_t)((raw[3] << 8) | raw[2]);
+
+    /* Pick the dominant in-plane axis (short edge of the bar is vertical in landscape). */
+    int16_t dom = (abs(ax) >= abs(ay)) ? ax : ay;
+    if (abs(dom) < 8000) { /* < ~0.5g (e.g. lying flat): keep current orientation */
+        votes = 0;
+        return false;
+    }
+    bool want_flip = (dom < 0);
+    if (want_flip == s_flipped) {
+        votes = 0;
+        return false;
+    }
+    if (++votes >= 3) { /* ~600ms stable */
+        s_flipped = want_flip;
+        votes = 0;
+        ESP_LOGI(TAG, "Auto-rotated landscape 180 deg: flipped=%d (ax=%d ay=%d)", (int)s_flipped, ax, ay);
+        return true;
+    }
+    return false;
+}
+
 static esp_err_t init(void)
 {
     /* Low before anything else: the boost would light the glass white meanwhile. */
@@ -204,6 +280,8 @@ static esp_err_t init(void)
     s_exio_out = (uint8_t)(~EXIO_OUTPUTS | 1u << EXIO_SYS_EN | 1u << EXIO_LCD_RST);
     ESP_RETURN_ON_ERROR(exio_write(0x01, s_exio_out), TAG, "expander levels");
     ESP_RETURN_ON_ERROR(exio_write(0x03, (uint8_t)~EXIO_OUTPUTS), TAG, "expander directions");
+
+    imu_init();
 
     ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_talk, TALK_GPIO), TAG, "talk button");
     ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_pwr, PWR_GPIO), TAG, "power button");
@@ -254,10 +332,29 @@ static void flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
     (void)area;
     (void)px;
     if (lv_display_flush_is_last(disp)) {
+        const bool flipped = s_flipped;
+        const uint16_t *src = (const uint16_t *)s_fb;
         int k = 0;
         for (int y = 0; y < LCD_H; y += CHUNK_ROWS) {
             xSemaphoreTake(s_chunk_free, portMAX_DELAY);
-            memcpy(s_chunk[k], s_fb + (size_t)y * LCD_W * 2, CHUNK_BYTES);
+            uint16_t *dst = (uint16_t *)s_chunk[k];
+            for (int row = 0; row < CHUNK_ROWS; row++) {
+                int py = y + row;
+                uint16_t *dst_row = dst + row * LCD_W;
+                if (!flipped) {
+                    int lx = py;
+                    for (int px_i = 0; px_i < LCD_W; px_i++) {
+                        int ly = (LCD_W - 1) - px_i;
+                        dst_row[px_i] = src[ly * DISP_W + lx];
+                    }
+                } else {
+                    int lx = (LCD_H - 1) - py;
+                    for (int px_i = 0; px_i < LCD_W; px_i++) {
+                        int ly = px_i;
+                        dst_row[px_i] = src[ly * DISP_W + lx];
+                    }
+                }
+            }
             if (esp_lcd_panel_draw_bitmap(s_panel, 0, y, LCD_W, y + CHUNK_ROWS, s_chunk[k]) != ESP_OK) {
                 xSemaphoreGive(s_chunk_free);
                 muse_display_fault();   /* that piece isn't on the panel */
@@ -322,8 +419,15 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
         if (down) {
             int along = (d[2] & 0x0F) << 8 | d[3];
             int across = (d[4] & 0x0F) << 8 | d[5];
-            last_x = across < LCD_W ? across : LCD_W - 1;
-            last_y = along < LCD_H ? LCD_H - 1 - along : 0;
+            int phys_x = across < LCD_W ? across : LCD_W - 1;
+            int phys_y = along < LCD_H ? LCD_H - 1 - along : 0;
+            if (!s_flipped) {
+                last_x = phys_y;
+                last_y = (LCD_W - 1) - phys_x;
+            } else {
+                last_x = (LCD_H - 1) - phys_y;
+                last_y = phys_x;
+            }
         }
         last_us = now;
     } else if (missed && !(ok && now - ok_since > TOUCH_GAP_US)) {
@@ -441,11 +545,11 @@ static esp_err_t lcd_start(void)
 
     lv_init();
     lv_tick_set_cb(tick_ms);
-    s_disp = lv_display_create(LCD_W, LCD_H);
+    s_disp = lv_display_create(DISP_W, DISP_H);
     ESP_RETURN_ON_FALSE(s_disp, ESP_ERR_NO_MEM, TAG, "lv display");
     /* The panel takes RGB565 big-endian over SPI. */
     lv_display_set_color_format(s_disp, LV_COLOR_FORMAT_RGB565_SWAPPED);
-    lv_display_set_buffers(s_disp, s_fb, NULL, LCD_W * LCD_H * 2, LV_DISPLAY_RENDER_MODE_DIRECT);
+    lv_display_set_buffers(s_disp, s_fb, NULL, DISP_W * DISP_H * 2, LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_flush_cb(s_disp, flush);
 
     if (tp_err == ESP_OK && touch_start(tp_bus) == ESP_OK) {
@@ -469,6 +573,12 @@ static void lvgl_task(void *arg)
     }
     for (;;) {
         xSemaphoreTakeRecursive(s_lv_lock, portMAX_DELAY);
+        if (imu_poll_flip()) {
+            lv_obj_t *scr = lv_display_get_screen_active(s_disp);
+            if (scr) {
+                lv_obj_invalidate(scr);
+            }
+        }
         uint32_t ms = lv_timer_handler();
         xSemaphoreGiveRecursive(s_lv_lock);
         ms = ms < 5 ? 5 : ms > 50 ? 50 : ms;
@@ -639,19 +749,17 @@ static esp_err_t power_off(void)
 
 static const muse_board_t s_board = {
     .name = "Waveshare ESP32-S3-Touch-LCD-3.49",
-    .width = LCD_W,
-    .height = LCD_H,
+    .width = DISP_W,
+    .height = DISP_H,
     .round = false,
     .touch = true,
     .diagonal_in = 3.49f,
     .talk_button = "boot",
     .aux_button = "pwr",
-    /* The keys' centres on the right edge, measured against the glass: PWR at
-     * y 530, BOOT at 600 (RESET, at 450, resets the chip and isn't read). */
-    .talk_hint = { LV_ALIGN_RIGHT_MID, -8, 600 - LCD_H / 2 },
-    .aux_hint = { LV_ALIGN_RIGHT_MID, -10, 530 - LCD_H / 2 },
+    .talk_hint = { LV_ALIGN_TOP_MID, 600 - DISP_W / 2, 8 },
+    .aux_hint = { LV_ALIGN_TOP_MID, 530 - DISP_W / 2, 8 },
     .frame_ms = 40,
-    .avatar_px = 172,           /* the full width; whole 2x cells would leave 22 px each side */
+    .avatar_px = 148,
     .init = init,
     .display_start = display_start,
     .display_lock = display_lock,
