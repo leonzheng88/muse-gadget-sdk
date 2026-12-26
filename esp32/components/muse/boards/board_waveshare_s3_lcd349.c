@@ -246,7 +246,7 @@ static bool imu_poll_flip(void)
         votes = 0;
         return false;
     }
-    bool want_flip = (dom < 0);
+    bool want_flip = (dom > 0);
     if (want_flip == s_flipped) {
         votes = 0;
         return false;
@@ -581,11 +581,85 @@ static esp_err_t lcd_start(void)
     return ESP_OK;
 }
 
-static lv_obj_t *s_lbl_time;
-static lv_obj_t *s_lbl_date;
+typedef struct {
+    lv_obj_t *cur;
+    lv_obj_t *nxt;
+    int h;
+    char val[24];
+} wheel_slot_t;
+
+static wheel_slot_t s_digits[4]; /* H1, H2, M1, M2 */
+static wheel_slot_t s_date_wheel;
 static lv_obj_t *s_lbl_weather;
-static char s_weather_text[48] = "Auckland --C";
+static char s_weather_text[48] = "Auckland  --C";
 static volatile bool s_weather_dirty;
+
+static void anim_y_cb(void *var, int32_t v)
+{
+    lv_obj_set_y((lv_obj_t *)var, v);
+}
+
+static void wheel_create(wheel_slot_t *w, lv_obj_t *parent, int x, int y, int width, int height,
+                         const lv_font_t *font, uint32_t color_hex, const char *init_txt)
+{
+    lv_obj_t *clip = lv_obj_create(parent);
+    lv_obj_remove_flag(clip, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(clip, x, y);
+    lv_obj_set_size(clip, width, height);
+    lv_obj_set_style_bg_opa(clip, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(clip, 0, 0);
+    lv_obj_set_style_pad_all(clip, 0, 0);
+
+    w->h = height;
+    strncpy(w->val, init_txt, sizeof(w->val) - 1);
+    w->val[sizeof(w->val) - 1] = '\0';
+
+    w->cur = lv_label_create(clip);
+    lv_obj_set_style_text_font(w->cur, font, 0);
+    lv_obj_set_style_text_color(w->cur, lv_color_hex(color_hex), 0);
+    lv_label_set_text(w->cur, init_txt);
+    lv_obj_set_pos(w->cur, 0, 0);
+
+    w->nxt = lv_label_create(clip);
+    lv_obj_set_style_text_font(w->nxt, font, 0);
+    lv_obj_set_style_text_color(w->nxt, lv_color_hex(color_hex), 0);
+    lv_label_set_text(w->nxt, init_txt);
+    lv_obj_set_pos(w->nxt, 0, height);
+}
+
+static void wheel_set(wheel_slot_t *w, const char *txt)
+{
+    if (strcmp(w->val, txt) == 0) {
+        return;
+    }
+    strncpy(w->val, txt, sizeof(w->val) - 1);
+    w->val[sizeof(w->val) - 1] = '\0';
+
+    lv_label_set_text(w->nxt, txt);
+    lv_obj_set_y(w->nxt, w->h);
+
+    lv_anim_t a_out;
+    lv_anim_init(&a_out);
+    lv_anim_set_var(&a_out, w->cur);
+    lv_anim_set_values(&a_out, 0, -w->h);
+    lv_anim_set_duration(&a_out, 320);
+    lv_anim_set_path_cb(&a_out, lv_anim_path_ease_out);
+    lv_anim_set_exec_cb(&a_out, anim_y_cb);
+    lv_anim_start(&a_out);
+
+    lv_anim_t a_in;
+    lv_anim_init(&a_in);
+    lv_anim_set_var(&a_in, w->nxt);
+    lv_anim_set_values(&a_in, w->h, 0);
+    lv_anim_set_duration(&a_in, 320);
+    lv_anim_set_path_cb(&a_in, lv_anim_path_ease_out);
+    lv_anim_set_exec_cb(&a_in, anim_y_cb);
+    lv_anim_start(&a_in);
+
+    lv_obj_t *tmp = w->cur;
+    w->cur = w->nxt;
+    w->nxt = tmp;
+}
 
 static const char *wmo_to_str(int code)
 {
@@ -617,7 +691,6 @@ static void weather_fetch_once(void)
         int n = esp_http_client_read(client, buf, sizeof(buf) - 1);
         if (n > 0) {
             buf[n] = '\0';
-            /* Find "current":{...} block so we don't match "current_units" */
             const char *cur = strstr(buf, "\"current\":");
             if (cur) {
                 const char *tp = strstr(cur, "\"temperature_2m\":");
@@ -626,7 +699,7 @@ static void weather_fetch_once(void)
                     float temp = strtof(tp + 17, NULL);
                     int code = atoi(wc + 15);
                     snprintf(s_weather_text, sizeof(s_weather_text),
-                             "Auckland %.1fC\n%s", temp, wmo_to_str(code));
+                             "Auckland %.1fC  %s", temp, wmo_to_str(code));
                     s_weather_dirty = true;
                     ESP_LOGI(TAG, "Weather updated: %.1fC (%d)", temp, code);
                 }
@@ -642,7 +715,6 @@ static void weather_sntp_task(void *arg)
     (void)arg;
     setenv("TZ", "NZST-12NZDT,M9.5.0,M4.1.0/3", 1);
     tzset();
-    /* Wait for Wi-Fi to come up */
     vTaskDelay(pdMS_TO_TICKS(10000));
     if (!esp_sntp_enabled()) {
         esp_sntp_setoperatingmode(ESP_SNTP_OPMODE_POLL);
@@ -651,8 +723,7 @@ static void weather_sntp_task(void *arg)
     }
     for (;;) {
         weather_fetch_once();
-        /* Retry sooner if still no data, otherwise every 15 minutes */
-        vTaskDelay(pdMS_TO_TICKS(s_weather_text[9] == '-' ? 30000 : 900000));
+        vTaskDelay(pdMS_TO_TICKS(strstr(s_weather_text, "--") ? 30000 : 900000));
     }
 }
 
@@ -660,53 +731,41 @@ static void overlay_init(void)
 {
     lv_obj_t *top = lv_display_get_layer_top(s_disp);
 
-    /* Left-side translucent card for NZ clock, date, and weather */
+    /* Sleek frosted-dark card on the left for rolling clock, date & weather */
     lv_obj_t *card = lv_obj_create(top);
     lv_obj_remove_flag(card, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_pos(card, 10, 12);
-    lv_obj_set_size(card, 174, 148);
+    lv_obj_set_pos(card, 10, 10);
+    lv_obj_set_size(card, 232, 152);
     lv_obj_set_style_bg_color(card, lv_color_hex(0x0B1520), 0);
     lv_obj_set_style_bg_opa(card, LV_OPA_50, 0);
-    lv_obj_set_style_border_width(card, 0, 0);
-    lv_obj_set_style_radius(card, 14, 0);
-    lv_obj_set_style_pad_all(card, 10, 0);
+    lv_obj_set_style_border_color(card, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_border_opa(card, LV_OPA_20, 0);
+    lv_obj_set_style_border_width(card, 1, 0);
+    lv_obj_set_style_radius(card, 16, 0);
+    lv_obj_set_style_pad_all(card, 12, 0);
 
-    s_lbl_time = lv_label_create(card);
-    lv_obj_set_style_text_font(s_lbl_time, &lv_font_montserrat_28, 0);
-    lv_obj_set_style_text_color(s_lbl_time, lv_color_hex(0xFFFFFF), 0);
-    lv_label_set_text(s_lbl_time, "--:--");
-    lv_obj_align(s_lbl_time, LV_ALIGN_TOP_LEFT, 0, 0);
+    /* Big 48px rolling odometer digits: H1 H2 : M1 M2 */
+    wheel_create(&s_digits[0], card,   0, 0, 34, 52, &lv_font_montserrat_48, 0xFFFFFF, "-");
+    wheel_create(&s_digits[1], card,  34, 0, 34, 52, &lv_font_montserrat_48, 0xFFFFFF, "-");
 
-    s_lbl_date = lv_label_create(card);
-    lv_obj_set_style_text_font(s_lbl_date, &lv_font_montserrat_16, 0);
-    lv_obj_set_style_text_color(s_lbl_date, lv_color_hex(0xD8E8F8), 0);
-    lv_label_set_text(s_lbl_date, "NZ Time");
-    lv_obj_align(s_lbl_date, LV_ALIGN_TOP_LEFT, 0, 38);
+    lv_obj_t *colon = lv_label_create(card);
+    lv_obj_set_style_text_font(colon, &lv_font_montserrat_48, 0);
+    lv_obj_set_style_text_color(colon, lv_color_hex(0xB3E5FC), 0);
+    lv_label_set_text(colon, ":");
+    lv_obj_set_pos(colon, 70, -3);
 
+    wheel_create(&s_digits[2], card,  86, 0, 34, 52, &lv_font_montserrat_48, 0xFFFFFF, "-");
+    wheel_create(&s_digits[3], card, 120, 0, 34, 52, &lv_font_montserrat_48, 0xFFFFFF, "-");
+
+    /* Rolling Date (20px) */
+    wheel_create(&s_date_wheel, card, 0, 62, 206, 26, &lv_font_montserrat_20, 0xE1F5FE, "NZ Time");
+
+    /* Larger Weather (16px) */
     s_lbl_weather = lv_label_create(card);
-    lv_obj_set_style_text_font(s_lbl_weather, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(s_lbl_weather, &lv_font_montserrat_16, 0);
     lv_obj_set_style_text_color(s_lbl_weather, lv_color_hex(0xFFE082), 0);
     lv_label_set_text(s_lbl_weather, s_weather_text);
-    lv_obj_align(s_lbl_weather, LV_ALIGN_BOTTOM_LEFT, 0, 0);
-
-    /* Cute red baseball cap sitting above Muse's center avatar */
-    lv_obj_t *cap_crown = lv_obj_create(top);
-    lv_obj_remove_flag(cap_crown, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(cap_crown, 56, 22);
-    lv_obj_align(cap_crown, LV_ALIGN_TOP_MID, 0, 2);
-    lv_obj_set_style_bg_color(cap_crown, lv_color_hex(0xE53935), 0);
-    lv_obj_set_style_bg_opa(cap_crown, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(cap_crown, 0, 0);
-    lv_obj_set_style_radius(cap_crown, 12, 0);
-
-    lv_obj_t *cap_brim = lv_obj_create(top);
-    lv_obj_remove_flag(cap_brim, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(cap_brim, 72, 8);
-    lv_obj_align(cap_brim, LV_ALIGN_TOP_MID, 8, 18);
-    lv_obj_set_style_bg_color(cap_brim, lv_color_hex(0xB71C1C), 0);
-    lv_obj_set_style_bg_opa(cap_brim, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(cap_brim, 0, 0);
-    lv_obj_set_style_radius(cap_brim, 4, 0);
+    lv_obj_set_pos(s_lbl_weather, 0, 98);
 }
 
 static void overlay_tick(void)
@@ -719,13 +778,23 @@ static void overlay_tick(void)
         struct tm tm_now;
         time(&now);
         localtime_r(&now, &tm_now);
-        if (tm_now.tm_year >= 120) { /* >= 2020 */
+        if (tm_now.tm_year >= 120) {
             static const char *wdays[] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
-            char tbuf[16], dbuf[24];
-            snprintf(tbuf, sizeof(tbuf), "%02d:%02d", tm_now.tm_hour, tm_now.tm_min);
-            snprintf(dbuf, sizeof(dbuf), "%02d/%02d %s", tm_now.tm_mon + 1, tm_now.tm_mday, wdays[tm_now.tm_wday % 7]);
-            lv_label_set_text(s_lbl_time, tbuf);
-            lv_label_set_text(s_lbl_date, dbuf);
+            static const char *months[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+            char d0[2] = { (char)('0' + tm_now.tm_hour / 10), 0 };
+            char d1[2] = { (char)('0' + tm_now.tm_hour % 10), 0 };
+            char d2[2] = { (char)('0' + tm_now.tm_min / 10), 0 };
+            char d3[2] = { (char)('0' + tm_now.tm_min % 10), 0 };
+            wheel_set(&s_digits[0], d0);
+            wheel_set(&s_digits[1], d1);
+            wheel_set(&s_digits[2], d2);
+            wheel_set(&s_digits[3], d3);
+
+            char dbuf[24];
+            snprintf(dbuf, sizeof(dbuf), "%s %d  %s",
+                     months[tm_now.tm_mon % 12], tm_now.tm_mday, wdays[tm_now.tm_wday % 7]);
+            wheel_set(&s_date_wheel, dbuf);
         }
     }
     if (s_weather_dirty) {
@@ -935,7 +1004,7 @@ static const muse_board_t s_board = {
     .talk_hint = { LV_ALIGN_TOP_MID, 600 - DISP_W / 2, 8 },
     .aux_hint = { LV_ALIGN_TOP_MID, 530 - DISP_W / 2, 8 },
     .frame_ms = 40,
-    .avatar_px = 148,
+    .avatar_px = 116,
     .init = init,
     .display_start = display_start,
     .display_lock = display_lock,
