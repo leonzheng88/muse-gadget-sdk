@@ -66,6 +66,7 @@
 #include "muse_board.h"
 #include "muse_press_order.h"
 #include "muse_mem.h"
+#include "waveshare_s3_lcd349_bg.h"
 
 static const char *TAG = "board";
 
@@ -195,13 +196,22 @@ static void imu_init(void)
         s_imu = NULL;
         return;
     }
-    const uint8_t ctrl1[2] = { 0x02, 0x40 }; /* auto-increment */
+    const uint8_t sw_rst[2] = { 0x60, 0xB0 }; /* QMI8658 software reset */
+    i2c_master_transmit(s_imu, sw_rst, sizeof(sw_rst), 50);
+    vTaskDelay(pdMS_TO_TICKS(20));
+
+    const uint8_t ctrl1[2] = { 0x02, 0x60 }; /* ADDR_AI=1, BE=0 (little-endian) */
     const uint8_t ctrl2[2] = { 0x03, 0x05 }; /* accel +/-2g, 250Hz */
     const uint8_t ctrl7[2] = { 0x08, 0x01 }; /* enable accel */
     i2c_master_transmit(s_imu, ctrl1, sizeof(ctrl1), 50);
     i2c_master_transmit(s_imu, ctrl2, sizeof(ctrl2), 50);
     i2c_master_transmit(s_imu, ctrl7, sizeof(ctrl7), 50);
-    ESP_LOGI(TAG, "QMI8658 initialized at 0x%02x for 180-deg auto-rotation", addr);
+    vTaskDelay(pdMS_TO_TICKS(10));
+
+    const uint8_t who_reg = 0x00;
+    uint8_t who = 0;
+    i2c_master_transmit_receive(s_imu, &who_reg, 1, &who, 1, 20);
+    ESP_LOGI(TAG, "QMI8658 initialized at 0x%02x (WHO_AM_I=0x%02x)", addr, who);
 }
 
 /* Poll QMI8658 accelerometer and update s_flipped with debounce. */
@@ -228,7 +238,7 @@ static bool imu_poll_flip(void)
 
     /* Pick the dominant in-plane axis (short edge of the bar is vertical in landscape). */
     int16_t dom = (abs(ax) >= abs(ay)) ? ax : ay;
-    if (abs(dom) < 8000) { /* < ~0.5g (e.g. lying flat): keep current orientation */
+    if (abs(dom) < 4500) { /* < ~0.27g (e.g. lying flat): keep current orientation */
         votes = 0;
         return false;
     }
@@ -237,7 +247,7 @@ static bool imu_poll_flip(void)
         votes = 0;
         return false;
     }
-    if (++votes >= 3) { /* ~600ms stable */
+    if (++votes >= 2) { /* ~400ms stable */
         s_flipped = want_flip;
         votes = 0;
         ESP_LOGI(TAG, "Auto-rotated landscape 180 deg: flipped=%d (ax=%d ay=%d)", (int)s_flipped, ax, ay);
@@ -345,13 +355,17 @@ static void flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
                     int lx = py;
                     for (int px_i = 0; px_i < LCD_W; px_i++) {
                         int ly = (LCD_W - 1) - px_i;
-                        dst_row[px_i] = src[ly * DISP_W + lx];
+                        int idx = ly * DISP_W + lx;
+                        uint16_t c = src[idx];
+                        dst_row[px_i] = (c == 0x0000) ? s_bg_waterfall[idx] : c;
                     }
                 } else {
                     int lx = (LCD_H - 1) - py;
                     for (int px_i = 0; px_i < LCD_W; px_i++) {
                         int ly = px_i;
-                        dst_row[px_i] = src[ly * DISP_W + lx];
+                        int idx = ly * DISP_W + lx;
+                        uint16_t c = src[idx];
+                        dst_row[px_i] = (c == 0x0000) ? s_bg_waterfall[idx] : c;
                     }
                 }
             }

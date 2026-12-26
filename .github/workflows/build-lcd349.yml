@@ -1,9 +1,9 @@
-name: Build Waveshare 3.49 V2 Landscape Auto-Rotate
+name: Build Waveshare 3.49 V2 Hey Muse + Waterfall
 
 on:
   push:
     branches:
-      - lcd349-landscape-autorotate
+      - lcd349-v2-hey-muse-waterfall
   workflow_dispatch:
 
 jobs:
@@ -14,11 +14,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build lcd349 firmware
+      - name: Build lcd349 firmware with Hey Muse wake word and live calls
         working-directory: esp32
         run: |
           export IDF_EXPORT=/opt/esp/idf/export.sh
-          ./tools/muse/board.sh build lcd349
+          MUSE_WAKEWORD=1 MUSE_CALLS=1 ./tools/muse/board.sh build lcd349
 
       - name: Merge single flash binary
         shell: bash
@@ -26,11 +26,11 @@ jobs:
         run: |
           source /opt/esp/idf/export.sh
           cd build-muse-waveshare-s3-lcd349
-          esptool.py --chip esp32s3 merge_bin -o muse-waveshare-s3-lcd349-v2-landscape-autorotate.bin @flash_args
-          ls -lh muse-waveshare-s3-lcd349-v2-landscape-autorotate.bin
+          esptool.py --chip esp32s3 merge_bin -o muse-waveshare-s3-lcd349-v2-heymuse-waterfall.bin @flash_args
+          ls -lh muse-waveshare-s3-lcd349-v2-heymuse-waterfall.bin
 
       - name: Upload merged firmware artifact
         uses: actions/upload-artifact@v4
         with:
-          name: muse-waveshare-s3-lcd349-v2-landscape-autorotate
-          path: esp32/build-muse-waveshare-s3-lcd349/muse-waveshare-s3-lcd349-v2-landscape-autorotate.bin
+          name: muse-waveshare-s3-lcd349-v2-heymuse-waterfall
+          path: esp32/build-muse-waveshare-s3-lcd349/muse-waveshare-s3-lcd349-v2-heymuse-waterfall.bin
