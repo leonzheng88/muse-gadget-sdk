@@ -28,11 +28,11 @@ jobs:
           BUILD_DIR=$(MUSE_WAKEWORD=1 MUSE_CALLS=1 ./tools/muse/board.sh dir lcd349)
           echo "Merging from $BUILD_DIR"
           cd "$BUILD_DIR"
-          esptool.py --chip esp32s3 merge_bin -o ../muse-waveshare-s3-lcd349-v2-heymuse-waterfall.bin @flash_args
-          ls -lh ../muse-waveshare-s3-lcd349-v2-heymuse-waterfall.bin
+          esptool.py --chip esp32s3 merge_bin -o ../muse-waveshare-s3-lcd349-v2-mtcook-v3.bin @flash_args
+          ls -lh ../muse-waveshare-s3-lcd349-v2-mtcook-v3.bin
 
       - name: Upload merged firmware artifact
         uses: actions/upload-artifact@v4
         with:
-          name: muse-waveshare-s3-lcd349-v2-heymuse-waterfall
-          path: esp32/muse-waveshare-s3-lcd349-v2-heymuse-waterfall.bin
+          name: muse-waveshare-s3-lcd349-v2-mtcook-v3
+          path: esp32/muse-waveshare-s3-lcd349-v2-mtcook-v3.bin

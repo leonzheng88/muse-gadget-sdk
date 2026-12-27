@@ -232,6 +232,11 @@ static void tile_changed_cb(lv_event_t *e)
 #endif
 }
 
+bool muse_ui_is_face_active(void)
+{
+    return s_face_active;
+}
+
 /* From any task: the face tile is the currently visible tile. */
 static bool face_shown(void)
 {

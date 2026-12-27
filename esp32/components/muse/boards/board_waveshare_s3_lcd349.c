@@ -341,12 +341,16 @@ static bool IRAM_ATTR on_chunk_sent(esp_lcd_panel_io_handle_t io, esp_lcd_panel_
  * into internal RAM while the one before is on the wire (the SPI DMA can't
  * keep up reading PSRAM while both cores draw).
  */
+extern bool muse_ui_is_face_active(void);
+static volatile bool s_show_home_bg = true;
+
 static void flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
 {
     (void)area;
     (void)px;
     if (lv_display_flush_is_last(disp)) {
         const bool flipped = s_flipped;
+        const bool draw_bg = s_show_home_bg;
         const uint16_t *src = (const uint16_t *)s_fb;
         int k = 0;
         for (int y = 0; y < LCD_H; y += CHUNK_ROWS) {
@@ -361,7 +365,7 @@ static void flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
                         int ly = (LCD_W - 1) - px_i;
                         int idx = ly * DISP_W + lx;
                         uint16_t c = src[idx];
-                        dst_row[px_i] = (c == 0x0000) ? s_bg_waterfall[idx] : c;
+                        dst_row[px_i] = (draw_bg && c == 0x0000) ? s_bg_waterfall[idx] : c;
                     }
                 } else {
                     int lx = (LCD_H - 1) - py;
@@ -369,7 +373,7 @@ static void flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
                         int ly = px_i;
                         int idx = ly * DISP_W + lx;
                         uint16_t c = src[idx];
-                        dst_row[px_i] = (c == 0x0000) ? s_bg_waterfall[idx] : c;
+                        dst_row[px_i] = (draw_bg && c == 0x0000) ? s_bg_waterfall[idx] : c;
                     }
                 }
             }
@@ -727,12 +731,15 @@ static void weather_sntp_task(void *arg)
     }
 }
 
+static lv_obj_t *s_overlay_card;
+
 static void overlay_init(void)
 {
     lv_obj_t *top = lv_display_get_layer_top(s_disp);
 
     /* Sleek frosted-dark card on the left for rolling clock, date & weather */
     lv_obj_t *card = lv_obj_create(top);
+    s_overlay_card = card;
     lv_obj_remove_flag(card, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_pos(card, 10, 10);
     lv_obj_set_size(card, 232, 152);
@@ -770,6 +777,22 @@ static void overlay_init(void)
 
 static void overlay_tick(void)
 {
+    bool on_home = muse_ui_is_face_active();
+    if (on_home != s_show_home_bg) {
+        s_show_home_bg = on_home;
+        if (s_overlay_card) {
+            if (on_home) {
+                lv_obj_remove_flag(s_overlay_card, LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_add_flag(s_overlay_card, LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+        lv_obj_t *scr = lv_display_get_screen_active(s_disp);
+        if (scr) {
+            lv_obj_invalidate(scr);
+        }
+    }
+
     static int64_t last_clock_us;
     int64_t now_us = esp_timer_get_time();
     if (now_us - last_clock_us >= 1000000) {
