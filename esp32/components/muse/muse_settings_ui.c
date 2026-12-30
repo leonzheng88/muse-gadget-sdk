@@ -229,14 +229,29 @@ static void scale_geometry(void)
     s_bt_onoff = s_menu_factor > 1.0 && (nc.x > room || nc.x > s_value_w);
 }
 
-#define COLOR_TEXT 0xf2efff
-#define COLOR_DIM 0x8b84a8
-#define COLOR_CARD 0x1a1530
-#define COLOR_CARD_PRESSED 0x2e2552
-#define COLOR_ACCENT 0xa77dff
-#define COLOR_OK 0x6ff0bf
-#define COLOR_WARN 0xffb45c
-#define COLOR_DANGER 0xff5c5c
+#define COLOR_TEXT 0xf5faff
+#define COLOR_DIM 0x9cb4c9
+#define COLOR_CARD 0x132638
+#define COLOR_CARD_PRESSED 0x1f3d5a
+#define COLOR_ACCENT 0x38bdf8
+#define COLOR_OK 0x34d399
+#define COLOR_WARN 0xfbbf24
+#define COLOR_DANGER 0xfb7185
+
+static uint32_t next_icon_color(void)
+{
+    static const uint32_t palette[] = {
+        0x38bdf8, /* sky blue */
+        0xfbbf24, /* sunny amber */
+        0x34d399, /* emerald green */
+        0xfb7185, /* coral pink */
+        0x2dd4bf, /* mint teal */
+        0xfb923c, /* warm orange */
+        0x60a5fa, /* alpine blue */
+    };
+    static unsigned idx;
+    return palette[idx++ % (sizeof(palette) / sizeof(palette[0]))];
+}
 
 typedef void (*text_done_cb_t)(const char *text);
 
@@ -576,13 +591,22 @@ static lv_obj_t *page(lv_obj_t *tile, const char *title, bool back, lv_obj_t **l
         lv_obj_set_user_data(p, hit);   /* the bench's "back" (named()) */
     }
 
+    bool wide_bar = (muse_board->width >= muse_board->height * 2);
     lv_obj_t *list = lv_obj_create(p);
     lv_obj_remove_style_all(list);
-    lv_obj_set_size(list, compact ? muse_board->width - 16 : s_list_w, muse_board->height - list_top);
+    lv_obj_set_size(list, wide_bar ? muse_board->width - 20 : (compact ? muse_board->width - 16 : s_list_w),
+                    muse_board->height - list_top);
     lv_obj_align(list, LV_ALIGN_TOP_MID, 0, list_top);
-    lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_row(list, compact ? 10 : s_gap, 0);
+    if (wide_bar && !back) {
+        lv_obj_set_flex_flow(list, LV_FLEX_FLOW_ROW_WRAP);
+        lv_obj_set_flex_align(list, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+        lv_obj_set_style_pad_column(list, 12, 0);
+        lv_obj_set_style_pad_row(list, 12, 0);
+    } else {
+        lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_row(list, compact ? 10 : s_gap, 0);
+    }
     /* Clear the page dots on flat panels, or the bottom curve on round ones. */
     lv_obj_set_style_pad_bottom(list, compact ? 32 : muse_board->round ? muse_board->height / 4 : 48, 0);
     lv_obj_set_scroll_dir(list, LV_DIR_VER);
@@ -593,17 +617,31 @@ static lv_obj_t *page(lv_obj_t *tile, const char *title, bool back, lv_obj_t **l
 
 static lv_obj_t *card(lv_obj_t *list, bool clickable)
 {
+    bool is_grid = (lv_obj_get_style_flex_flow(list, 0) == LV_FLEX_FLOW_ROW_WRAP);
     lv_obj_t *c = clickable ? lv_button_create(list) : lv_obj_create(list);
     lv_obj_remove_style_all(c);
-    lv_obj_set_size(c, lv_pct(100), s_row_h);
-    lv_obj_set_style_radius(c, s_radius, 0);
-    lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
+    if (is_grid) {
+        lv_obj_set_size(c, 142, 86);
+        lv_obj_set_style_radius(c, 16, 0);
+        lv_obj_set_style_bg_opa(c, LV_OPA_80, 0);
+        lv_obj_set_style_border_color(c, lv_color_hex(COLOR_ACCENT), 0);
+        lv_obj_set_style_border_opa(c, LV_OPA_30, 0);
+        lv_obj_set_style_border_width(c, 1, 0);
+        lv_obj_set_style_pad_all(c, 10, 0);
+        lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(c, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_row(c, 6, 0);
+    } else {
+        lv_obj_set_size(c, lv_pct(100), s_row_h);
+        lv_obj_set_style_radius(c, s_radius, 0);
+        lv_obj_set_style_bg_opa(c, LV_OPA_80, 0);
+        lv_obj_set_style_pad_hor(c, s_pad, 0);
+        lv_obj_set_flex_flow(c, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(c, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(c, s_icon_gap, 0);
+    }
     muse_theme_set_style_bg_color(c, lv_color_hex(COLOR_CARD), 0);
     muse_theme_set_style_bg_color(c, lv_color_hex(COLOR_CARD_PRESSED), LV_STATE_PRESSED);
-    lv_obj_set_style_pad_hor(c, s_pad, 0);
-    lv_obj_set_flex_flow(c, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(c, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(c, s_icon_gap, 0);
     lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
     return c;
 }
@@ -689,14 +727,14 @@ static lv_obj_t *stacked_row(lv_obj_t *list, const char *icon, bool img, muse_ic
     card_grows(c, value_out ? 60 : 48);
 #if MUSE_HOME_UI
     if (img) {
-        muse_icon_create(c, img_icon, s_icon_px, COLOR_ACCENT);
+        muse_icon_create(c, img_icon, s_icon_px, next_icon_color());
     }
 #else
     (void)img;
     (void)img_icon;
 #endif
     if (icon) {
-        label(c, &lv_font_montserrat_20, COLOR_ACCENT, icon);
+        label(c, &lv_font_montserrat_20, next_icon_color(), icon);
     }
     lv_obj_t *col = lv_obj_create(c);
     lv_obj_remove_style_all(col);
