@@ -163,14 +163,14 @@ static const char *TAG = "muse_ui";
 #define VOLUME_HINT_HOLD_MS 450
 #define VOLUME_HINT_FADE_MS 250
 
-#define COLOR_DIM 0x8b84a8
-#define COLOR_CAPTION 0xd8d2ff
-#define COLOR_RING_BG 0x140f22
-#define COLOR_METER_OFF 0x1d1733
-#define COLOR_ACCENT 0xa77dff
+#define COLOR_DIM 0x90a8be
+#define COLOR_CAPTION 0xe8f4fc
+#define COLOR_RING_BG 0x0e1c2a
+#define COLOR_METER_OFF 0x1a2d40
+#define COLOR_ACCENT 0x4fc3f7
 #define COLOR_DOT_OFF 0x464646   /* white on, #464646 off */
 #define COLOR_DOT_ON 0xffffff
-#define COLOR_LIT 0xf2efff
+#define COLOR_LIT 0xf0f8ff
 #define COLOR_APPROVAL 0x3fe0d0     /* Muse waits for the owner's OK: unlike busy's amber working accent */
 #define COLOR_NO_CREDITS 0xff6e6e
 #define SETTINGS_TICK_S 0.25f
@@ -270,6 +270,34 @@ bool muse_ui_volume_swiping(void)
 }
 static lv_obj_t *s_settings;
 static lv_obj_t *s_status;     /* the Status page, one swipe right of the home */
+
+lv_obj_t *muse_ui_get_face_tile(void)
+{
+    return s_face;
+}
+
+lv_obj_t *muse_ui_get_settings_tile(void)
+{
+    return s_settings;
+}
+
+/* Smoothly returns 0 (fully on Home/face tile) .. 100 (fully scrolled to Settings/other tile). */
+int muse_ui_get_scroll_dim_pct(void)
+{
+    if (!s_tv || !s_face) {
+        return 0;
+    }
+    int32_t face_x = lv_obj_get_x(s_face);
+    int32_t scroll_x = lv_obj_get_scroll_x(s_tv);
+    int32_t w = lv_obj_get_width(s_tv);
+    if (w <= 0) {
+        return s_face_active ? 0 : 100;
+    }
+    int32_t dist = scroll_x - face_x;
+    if (dist < 0) dist = -dist;
+    int pct = (int)(dist * 100 / w);
+    return pct > 100 ? 100 : pct;
+}
 /* Page dots, at most: the latest reply (CONFIG_MUSE_LATEST_REPLY), Status
  * (the v1.0 home), the face or home, Settings; s_ndots of them are made. */
 #define PAGE_DOTS 4
