@@ -347,7 +347,6 @@ extern lv_obj_t *muse_ui_get_face_tile(void);
 extern int muse_ui_get_scroll_dim_pct(void);
 static volatile int s_bg_dim_pct;
 static volatile int s_weather_code = -1;
-static uint32_t s_wx_frame;
 
 static inline uint16_t dim_rgb565_swapped(uint16_t sw, int scale256)
 {
@@ -360,45 +359,6 @@ static inline uint16_t dim_rgb565_swapped(uint16_t sw, int scale256)
     return (uint16_t)((out >> 8) | (out << 8));
 }
 
-/* Live weather effect overlay on the Mt Cook background (pixel-art style). */
-static inline uint16_t apply_weather_fx(uint16_t bg_sw, int lx, int ly, int code, uint32_t f, int scale256)
-{
-    if (code >= 51 && code <= 82) {
-        /* Rain / Showers: slightly cooler dim + animated falling rain streaks */
-        scale256 = (scale256 * 205) >> 8;
-        int rx = (lx + (int)(f * 3) + (ly / 2)) & 31;
-        int ry = (ly - (int)(f * 7) + (lx * 5)) & 63;
-        if (rx == 0 && ry < 10) {
-            return dim_rgb565_swapped(0xDEAF, scale256); /* bright rain streak */
-        }
-    } else if (code >= 95) {
-        /* Thunderstorm: darker sky + rain + occasional lightning flash */
-        bool flash = ((f & 127) == 0 || (f & 127) == 2);
-        scale256 = flash ? 255 : ((scale256 * 155) >> 8);
-        int rx = (lx + (int)(f * 4) + (ly / 2)) & 31;
-        int ry = (ly - (int)(f * 9) + (lx * 7)) & 63;
-        if (rx == 0 && ry < 12) {
-            return dim_rgb565_swapped(0xFFFF, scale256);
-        }
-    } else if (code >= 71 && code <= 77) {
-        /* Snow: crisp frosty sky + gently falling 2x2 pixel snowflakes */
-        int sx = ((lx >> 1) + (int)(f >> 2) + ((ly >> 4) * 3)) & 31;
-        int sy = ((ly >> 1) - (int)(f) + ((lx >> 2) * 11)) & 31;
-        if (sx == 0 && sy == 0) {
-            return dim_rgb565_swapped(0xFFFF, scale256);
-        }
-    } else if (code == 45 || code == 48) {
-        /* Fog: soft misty veil */
-        if (((lx + ly + (int)f) & 3) == 0) {
-            return dim_rgb565_swapped(0xB6B5, scale256);
-        }
-    } else if (code >= 1 && code <= 3) {
-        /* Partly cloudy / Cloudy: subtle overcast softening */
-        scale256 = (scale256 * 230) >> 8;
-    }
-    return dim_rgb565_swapped(bg_sw, scale256);
-}
-
 static void flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
 {
     (void)area;
@@ -406,8 +366,6 @@ static void flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
     if (lv_display_flush_is_last(disp)) {
         const bool flipped = s_flipped;
         const int scale256 = 256 - (s_bg_dim_pct * 158) / 100; /* 100% on Home -> 38% on Settings */
-        const int wcode = s_weather_code;
-        const uint32_t wf = ++s_wx_frame;
         const uint16_t *src = (const uint16_t *)s_fb;
         int k = 0;
         for (int y = 0; y < LCD_H; y += CHUNK_ROWS) {
@@ -422,7 +380,7 @@ static void flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
                         int ly = (LCD_W - 1) - px_i;
                         int idx = ly * DISP_W + lx;
                         uint16_t c = src[idx];
-                        dst_row[px_i] = (c == 0x0000) ? apply_weather_fx(s_bg_waterfall[idx], lx, ly, wcode, wf, scale256) : c;
+                        dst_row[px_i] = (c == 0x0000) ? dim_rgb565_swapped(s_bg_waterfall[idx], scale256) : c;
                     }
                 } else {
                     int lx = (LCD_H - 1) - py;
@@ -430,7 +388,7 @@ static void flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
                         int ly = px_i;
                         int idx = ly * DISP_W + lx;
                         uint16_t c = src[idx];
-                        dst_row[px_i] = (c == 0x0000) ? apply_weather_fx(s_bg_waterfall[idx], lx, ly, wcode, wf, scale256) : c;
+                        dst_row[px_i] = (c == 0x0000) ? dim_rgb565_swapped(s_bg_waterfall[idx], scale256) : c;
                     }
                 }
             }
@@ -818,61 +776,59 @@ static void update_weather_label(void)
 
 static void attach_home_overlay(lv_obj_t *face)
 {
-    /* Large, soothing frosted card (> half of 640px) attached to s_face so it slides off with Muse */
+    /* Sleek frosted-dark card attached directly to s_face so it slides off with Muse! */
     lv_obj_t *card = lv_obj_create(face);
     lv_obj_remove_flag(card, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_pos(card, 12, 10);
-    lv_obj_set_size(card, 348, 152);
-    lv_obj_set_style_bg_color(card, lv_color_hex(0x0A1826), 0);
+    lv_obj_set_pos(card, 12, 12);
+    lv_obj_set_size(card, 232, 148);
+    lv_obj_set_style_bg_color(card, lv_color_hex(0x0B1928), 0);
     lv_obj_set_style_bg_opa(card, LV_OPA_50, 0);
-    lv_obj_set_style_border_color(card, lv_color_hex(0xBAE6FD), 0);
+    lv_obj_set_style_border_color(card, lv_color_hex(0xB3E5FC), 0);
     lv_obj_set_style_border_opa(card, LV_OPA_30, 0);
     lv_obj_set_style_border_width(card, 1, 0);
-    lv_obj_set_style_radius(card, 18, 0);
+    lv_obj_set_style_radius(card, 16, 0);
     lv_obj_set_style_pad_all(card, 12, 0);
 
-    /* Huge 48px HH:MM + 28px :SS rolling wheels, evenly spaced and centered */
-    const int dw = 36, cw = 14, dh = 52;
-    const int sw = 22, scw = 10, sh = 32;
-    /* Total width = 4*36 + 14 + 10 + 2*22 = 212px inside 324px inner width -> x0 = 56 */
-    int x = 56;
-    wheel_create(&s_digits[0], card, x, 2, dw, dh, &lv_font_montserrat_48, 0xFFFFFF, "-", true); x += dw;
-    wheel_create(&s_digits[1], card, x, 2, dw, dh, &lv_font_montserrat_48, 0xFFFFFF, "-", true); x += dw;
+    /* Evenly spaced, centered HH:MM:SS rolling wheels (36px Montserrat) */
+    const int dw = 26, cw = 12, dh = 42;
+    int x = 14;
+    wheel_create(&s_digits[0], card, x, 2, dw, dh, &lv_font_montserrat_36, 0xFFFFFF, "-", true); x += dw;
+    wheel_create(&s_digits[1], card, x, 2, dw, dh, &lv_font_montserrat_36, 0xFFFFFF, "-", true); x += dw;
 
     lv_obj_t *c1 = lv_label_create(card);
-    lv_obj_set_style_text_font(c1, &lv_font_montserrat_48, 0);
-    lv_obj_set_style_text_color(c1, lv_color_hex(0x38BDF8), 0);
+    lv_obj_set_style_text_font(c1, &lv_font_montserrat_36, 0);
+    lv_obj_set_style_text_color(c1, lv_color_hex(0x81D4FA), 0);
     lv_label_set_text(c1, ":");
     lv_obj_set_width(c1, cw);
     lv_obj_set_style_text_align(c1, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_pos(c1, x, -2);
+    lv_obj_set_pos(c1, x, -1);
     x += cw;
 
-    wheel_create(&s_digits[2], card, x, 2, dw, dh, &lv_font_montserrat_48, 0xFFFFFF, "-", true); x += dw;
-    wheel_create(&s_digits[3], card, x, 2, dw, dh, &lv_font_montserrat_48, 0xFFFFFF, "-", true); x += dw;
+    wheel_create(&s_digits[2], card, x, 2, dw, dh, &lv_font_montserrat_36, 0xFFFFFF, "-", true); x += dw;
+    wheel_create(&s_digits[3], card, x, 2, dw, dh, &lv_font_montserrat_36, 0xFFFFFF, "-", true); x += dw;
 
     lv_obj_t *c2 = lv_label_create(card);
-    lv_obj_set_style_text_font(c2, &lv_font_montserrat_28, 0);
-    lv_obj_set_style_text_color(c2, lv_color_hex(0x7DD3FC), 0);
+    lv_obj_set_style_text_font(c2, &lv_font_montserrat_36, 0);
+    lv_obj_set_style_text_color(c2, lv_color_hex(0x81D4FA), 0);
     lv_label_set_text(c2, ":");
-    lv_obj_set_width(c2, scw);
+    lv_obj_set_width(c2, cw);
     lv_obj_set_style_text_align(c2, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_pos(c2, x, 16);
-    x += scw;
+    lv_obj_set_pos(c2, x, -1);
+    x += cw;
 
-    wheel_create(&s_digits[4], card, x, 18, sw, sh, &lv_font_montserrat_28, 0xBAE6FD, "-", true); x += sw;
-    wheel_create(&s_digits[5], card, x, 18, sw, sh, &lv_font_montserrat_28, 0xBAE6FD, "-", true);
+    wheel_create(&s_digits[4], card, x, 2, dw, dh, &lv_font_montserrat_36, 0xB3E5FC, "-", true); x += dw;
+    wheel_create(&s_digits[5], card, x, 2, dw, dh, &lv_font_montserrat_36, 0xB3E5FC, "-", true);
 
-    /* Rolling Date (20px, centered) */
-    wheel_create(&s_date_wheel, card, 0, 62, 322, 26, &lv_font_montserrat_20, 0xE0F2FE, "New Zealand", true);
+    /* Rolling Date (20px) */
+    wheel_create(&s_date_wheel, card, 0, 56, 206, 26, &lv_font_montserrat_20, 0xE1F5FE, "NZ Time", true);
 
-    /* Weather (20px, warm gold, centered) */
+    /* Weather (16px) */
     s_lbl_weather = lv_label_create(card);
-    lv_obj_set_style_text_font(s_lbl_weather, &lv_font_montserrat_20, 0);
-    lv_obj_set_width(s_lbl_weather, 322);
+    lv_obj_set_style_text_font(s_lbl_weather, &lv_font_montserrat_16, 0);
+    lv_obj_set_width(s_lbl_weather, 206);
     lv_obj_set_style_text_align(s_lbl_weather, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_color(s_lbl_weather, lv_color_hex(0xFDE68A), 0);
-    lv_obj_set_pos(s_lbl_weather, 0, 96);
+    lv_obj_set_style_text_color(s_lbl_weather, lv_color_hex(0xFFE082), 0);
+    lv_obj_set_pos(s_lbl_weather, 0, 94);
     update_weather_label();
 
     s_overlay_attached = true;
